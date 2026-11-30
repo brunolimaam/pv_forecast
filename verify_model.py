@@ -175,12 +175,12 @@ fig, ax = plt.subplots(figsize=(8, 5))
 ax.scatter(predicted, residual, s=3, alpha=0.3)
 ax.axhline(0, color="k", lw=1)
 ax.set(title=f"Residuals, model {MODEL_NAME} (test MAE {mae:,.0f} MW, MSE {mse:,.0f} MW²)",
-       xlabel="predicted PV [MW]", ylabel="predicted - real [MW]")
+       xlabel="predicted PV generation [MW]", ylabel="predicted - real [MW]")
 fig.tight_layout()
 fig.savefig(PLOTS / "residuals.pdf")
 plt.close(fig)
 
-# timeline of the test period: real and predicted PV output as daily means,
+# timeline of the test period: real and predicted PV generation as daily means,
 # so each is one line (hourly values swing to zero every night)
 daily = (pd.DataFrame({"real": TEST_ROWS[TARGET].to_numpy(), "predicted": predicted},
                       index=pd.DatetimeIndex(TEST_ROWS["valid_time"]))
@@ -188,7 +188,7 @@ daily = (pd.DataFrame({"real": TEST_ROWS[TARGET].to_numpy(), "predicted": predic
 fig, ax = plt.subplots(figsize=(14, 5))
 ax.plot(daily.index, daily["real"], lw=1.5, label="real")
 ax.plot(daily.index, daily["predicted"], lw=1.5, label="predicted")
-ax.set(title=f"Test period, model {MODEL_NAME} (daily mean)", xlabel="", ylabel="PV [MW]")
+ax.set(title=f"Test period, model {MODEL_NAME} (daily mean)", xlabel="", ylabel="PV generation [MW]")
 ax.legend()
 fig.tight_layout()
 fig.savefig(PLOTS / "timeline.pdf")

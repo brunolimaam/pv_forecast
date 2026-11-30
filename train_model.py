@@ -5,7 +5,7 @@ Reads the three files download_data.py writes to data/raw/, adds two variables
 per point computed with pvlib, and fits a gradient boosting model. The model
 predicts the fraction of the installed capacity that is producing: it does not
 grow with the fleet, so the trees never have to predict beyond what they saw
-in training. The fraction times the capacity is the output in MW (predict_mw).
+in training. The fraction times the capacity is the generation in MW (predict_mw).
 
 verify_model.py imports the table and the functions from here, to test the
 same model on data it was not trained on.
@@ -26,7 +26,7 @@ from download_data import POINTS
 # there are three files with data for the training model:
 RAW = Path(__file__).parent / "data" / "raw"
 WEATHER_DATA = RAW / "icon_d2_hist.parquet"
-PV_OUTPUT_DATA = RAW / "pv_de.parquet"
+PV_GENERATION_DATA = RAW / "pv_de.parquet"
 PV_CAPACITY_DATA = RAW / "capacity_de.parquet"
 
 # the model is saved together with its feature list: it needs these columns, in this order
@@ -58,8 +58,8 @@ def add_sun(df):
 
 
 def build_table():
-    """Weather, PV output and capacity in one table, one row per hour."""
-    pv = pd.read_parquet(PV_OUTPUT_DATA)
+    """Weather, PV generation and capacity in one table, one row per hour."""
+    pv = pd.read_parquet(PV_GENERATION_DATA)
     pv["valid_time"] += pd.Timedelta(hours=1)   # SMARD labels each hour with its start
     data = (pd.read_parquet(WEATHER_DATA)
               .merge(pv, on="valid_time", how="left")
@@ -78,7 +78,7 @@ def fit(train_rows, features, target):
 
 
 def predict_mw(model, data_to_predict_from, capacity_mw):
-    """The predicted fraction times the installed capacity gives the output in MW."""
+    """The predicted fraction times the installed capacity gives the generation in MW."""
     return model.predict(data_to_predict_from) * np.asarray(capacity_mw)
 
 

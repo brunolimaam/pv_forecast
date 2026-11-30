@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Forecast Germany's PV output from the newest ICON-D2 run, keep the forecast
-and plot it against the real output.
+"""Forecast Germany's PV generation from the newest ICON-D2 run, keep the
+forecast and plot it against the real generation.
 
   1. Finds the newest ICON-D2 run on Open-Meteo and downloads it for the
      forecast points. The weather is not saved.
   2. Feeds it to the model from train_model.py. The predicted fraction times
-     the installed capacity from Energy-Charts gives the output in MW.
+     the installed capacity from Energy-Charts gives the generation in MW.
   3. Appends to forecast/pv_forecast.parquet the three hours that end at each
      horizon: run + 22..24 h and run + 46..48 h. ICON-D2 runs every 3 hours,
      so the windows of consecutive runs join into one timeline per horizon.
      Rows already in the file are never changed.
   4. Plots each timeline from three days ago to its last hour, with the real
-     output from Energy-Charts for comparison, to forecast/pv_forecast_24h.png
+     generation from Energy-Charts for comparison, to forecast/pv_forecast_24h.png
      and forecast/pv_forecast_48h.png.
 
 ICON-D2 forecasts reach 48 h, so that is the longest horizon. A run that is
@@ -134,7 +134,7 @@ def add_newest_run(forecast):
 
 
 def download_real(start, end):
-    """Real PV output in Germany from Energy-Charts, hourly, MW. The API gives
+    """Real PV generation in Germany from Energy-Charts, hourly, MW. The API gives
     quarter hours labelled with their start, and their hourly means are SMARD's
     values, which the model was trained on. Hours without all four quarters are
     left out, and each hour is labelled with its end, like the forecast."""
@@ -161,11 +161,18 @@ def plot(forecast, real, now):
         fig, ax = plt.subplots(figsize=(12, 4.5))
         ax.plot(hours, real.reindex(hours), lw=1.5, label="real (Energy-Charts)")
         ax.plot(hours, predicted, lw=1.5, label=f"predicted {h} h ahead")
-        ax.axvline(now, color="gray", ls="--", lw=1, label="now")
-        ax.set(title=f"PV output in Germany, ICON-D2 forecast {h} h ahead "
+        ax.axvline(now, color="gray", ls="--", lw=1)
+        ax.set(title=f"PV generation in Germany, ICON-D2 forecast {h} h ahead "
                      f"(newest run {rows['run'].max():%d %b %Y, %H} UTC)",
-               xlabel="UTC", ylabel="PV [MW]", xlim=(start, end))
-        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax.xaxis.get_major_locator()))
+               xlabel="UTC", ylabel="PV generation [MW]", xlim=(start, end))
+        # a long tick at midnight with the date below the hours, a short one
+        # with the hour every 3 hours in between
+        ax.xaxis.set_major_locator(mdates.DayLocator())
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m."))
+        ax.xaxis.set_minor_locator(mdates.HourLocator(byhour=range(3, 24, 3)))
+        ax.xaxis.set_minor_formatter(mdates.DateFormatter("%H"))
+        ax.tick_params(axis="x", which="minor", length=4, labelsize=8)
+        ax.tick_params(axis="x", which="major", length=18, width=1.2)
         ax.legend(loc="upper left")
         fig.tight_layout()
         fig.savefig(OUT / f"pv_forecast_{h}h.png", dpi=150)

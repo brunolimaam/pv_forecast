@@ -1,7 +1,7 @@
 [project]
 name = "pv-forecast"
 version = "0.1.0"
-description = "Machine learning forecast of German PV output, 24 h ahead, from ICON-D2"
+description = "Machine learning forecast of German PV generation, 24 h ahead, from ICON-D2"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
