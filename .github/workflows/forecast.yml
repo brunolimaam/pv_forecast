@@ -39,8 +39,10 @@ jobs:
             git push
           fi
 
-      - name: Collect the plots
-        run: mkdir _site && cp forecast/*.png _site/
+      - name: Collect the plots and the forecast as CSV
+        run: |
+          mkdir _site && cp forecast/*.png _site/
+          uv run --locked python -c "import pandas as pd; pd.read_parquet('forecast/pv_forecast.parquet').to_csv('_site/pv_forecast.csv', index=False)"
 
       - uses: actions/upload-pages-artifact@v3
         with:
