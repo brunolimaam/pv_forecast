@@ -6,10 +6,13 @@ forecast and plot it against the real generation.
      forecast points. The weather is not saved.
   2. Feeds it to the model from train_model.py. The predicted fraction times
      the installed capacity from Energy-Charts gives the generation in MW.
-  3. Appends to forecast/pv_forecast.parquet the three hours that end at each
-     horizon: run + 22..24 h and run + 46..48 h. ICON-D2 runs every 3 hours,
-     so the windows of consecutive runs join into one timeline per horizon.
-     Rows already in the file are never changed.
+  3. Adds to forecast/pv_forecast.parquet the three hours that end at each
+     horizon: run + 22..24 h in the column pv_24h_mw, run + 46..48 h in
+     pv_48h_mw, and in capacity_mw the installed capacity they were computed
+     with. ICON-D2 runs every 3 hours, so the windows of consecutive runs
+     join into one timeline per column. The file has a row for every hour,
+     and a cell that has a value is never changed. The workflow also publishes the
+     file as CSV.
   4. Plots each timeline from three days ago to its last hour, with the real
      generation from Energy-Charts for comparison, to forecast/pv_forecast_24h.png
      and forecast/pv_forecast_48h.png.
@@ -17,7 +20,7 @@ forecast and plot it against the real generation.
 ICON-D2 forecasts reach 48 h, so that is the longest horizon. A run that is
 already in the file is not downloaded again, so the script can run every hour:
 that way it gets every run, even when a start is late. A run it misses leaves
-a 3-hour gap in each timeline.
+3 empty hours in each column; every time a run is added, the gaps are printed.
 
 Timestamps are UTC and label the END of each hour, as in the training table.
 
@@ -48,6 +51,14 @@ HOUR = pd.Timedelta(hours=1)
 # lead time (hours after the run start) -> horizon, for the hours kept from each
 # run: the WINDOW hours that end at each horizon, e.g. 22, 23, 24 -> 24
 KEPT = {lead: h for h in HORIZONS for lead in range(h - WINDOW + 1, h + 1)}
+
+# the forecast file's columns besides valid_time: the forecast in MW per horizon,
+# and the installed capacity in MW it was computed with. Energy-Charts updates the
+# current month's capacity as installations are registered, so the 24 h and 48 h
+# forecasts of an hour, made a day apart, can use slightly different values; the
+# row keeps the first, which comes with the 48 h forecast.
+COLUMNS = {h: f"pv_{h}h_mw" for h in HORIZONS}
+CAPACITY = "capacity_mw"
 
 # in the repository, not in data/: the forecasts of past runs cannot be downloaded again
 OUT = Path(__file__).parent / "forecast"
@@ -90,37 +101,65 @@ def capacity_mw(run):
 
 
 def predict(run, weather, capacity):
-    """The model output for the kept hours of the run: one row per horizon and hour."""
+    """The forecast in MW for the kept hours of the run, in the shape of the
+    forecast file: one row per hour, the value in the column of its horizon,
+    and the capacity it was computed with."""
     kept = weather[((weather["valid_time"] - run) // HOUR).isin(list(KEPT))].reset_index(drop=True)
     if kept.isna().any().any():
         raise RuntimeError(f"the ICON-D2 run of {run:%Y-%m-%d %H} UTC has missing values")
     saved = joblib.load(MODEL_FILE)             # the model and the columns it expects
-    fraction = saved["model"].predict(add_sun(kept)[saved["features"]])
-    lead_h = (kept["valid_time"] - run) // HOUR
-    return pd.DataFrame({"horizon_h": lead_h.map(KEPT), "run": run, "lead_h": lead_h,
-                         "valid_time": kept["valid_time"], "pv_fraction": fraction,
-                         "capacity_mw": capacity, "pv_mw": fraction * capacity})
+    mw = pd.Series(saved["model"].predict(add_sun(kept)[saved["features"]]) * capacity)
+    horizon = ((kept["valid_time"] - run) // HOUR).map(KEPT)
+    return pd.DataFrame({"valid_time": kept["valid_time"],
+                         **{column: mw.where(horizon == h) for h, column in COLUMNS.items()},
+                         CAPACITY: capacity})
 
 
 def append(new, path):
-    """Add the new rows to the parquet file at path and return everything in it.
-    An hour the file already has for a horizon keeps its old value. The file is
-    written to a temporary file first, so an interrupted run cannot damage it."""
-    table = pd.concat([pd.read_parquet(path), new], ignore_index=True) if path.exists() else new
-    table = (table.drop_duplicates(["horizon_h", "valid_time"])
-                  .sort_values(["horizon_h", "valid_time"])
-                  .reset_index(drop=True))
+    """Add the new forecasts to the parquet file at path and return everything
+    in it. A cell that already has a value keeps it. The file gets a row for
+    every hour from its first to its last, so an hour without a forecast is an
+    empty cell, not a missing row. It is written to a temporary file first, so
+    an interrupted run cannot damage it."""
+    table = new.set_index("valid_time")
+    if path.exists():
+        table = pd.read_parquet(path).set_index("valid_time").combine_first(table)
+    hours = pd.date_range(table.index.min(), table.index.max(), freq="h", name="valid_time")
+    table = table.reindex(hours)[[*COLUMNS.values(), CAPACITY]].reset_index()
+    check(table)
     tmp = path.with_suffix(".tmp")
     table.to_parquet(tmp, index=False)
     tmp.replace(path)
     return table
 
 
+def check(table):
+    """Fail if the rows of the forecast table are not exactly one hour apart, and
+    print the gaps in each column: the hours between its first and its last
+    value that have no forecast. Before the first value and after the last there
+    is nothing to miss: the 48 h column starts a day after the 24 h one, and the
+    24 h one ends a day before it."""
+    if not (table["valid_time"].diff().iloc[1:] == HOUR).all():
+        raise RuntimeError(f"the rows of {FORECAST_FILE.name} are not one hour apart")
+    for column in COLUMNS.values():
+        values = table.set_index("valid_time")[column]
+        inside = values.loc[values.first_valid_index():values.last_valid_index()]
+        missing = inside.index[inside.isna()].to_series()
+        gaps = missing.groupby((missing.diff() != HOUR).cumsum())   # consecutive hours: one gap
+        print(f"  {column}: {gaps.ngroups or 'no'} gap{'' if gaps.ngroups == 1 else 's'}")
+        for _, hours in gaps:
+            print(f"    {hours.iloc[0]:%Y-%m-%d %H:%M} to {hours.iloc[-1]:%Y-%m-%d %H:%M} UTC, "
+                  f"{len(hours)} h")
+
+
 def add_newest_run(forecast):
     """Add the newest run to the forecast file, unless it is already in it.
     Returns the whole forecast table, or None if there is none yet."""
     run = newest_run()
-    if forecast is not None and (forecast["run"] == run).any():
+    # a run is the only one with a forecast for its own last hour, run + 48 h
+    stored = forecast is not None and forecast.loc[
+        forecast["valid_time"] == run + max(HORIZONS) * HOUR, COLUMNS[max(HORIZONS)]].notna().any()
+    if stored:
         print(f"ICON-D2 run {run:%Y-%m-%d %H} UTC is already in {FORECAST_FILE.name}")
         return forecast
     print(f"ICON-D2 run {run:%Y-%m-%d %H} UTC, {len(POINTS)} points")
@@ -129,9 +168,10 @@ def add_newest_run(forecast):
         # the download may mix the two runs: leave it, the next start gets the new run
         print("  a new run came out during the download, nothing added")
         return forecast
-    new = predict(run, weather, capacity_mw(run))
-    print(f"  capacity {new['capacity_mw'].iloc[0]:,.0f} MW; added:")
-    print(new[["horizon_h", "lead_h", "valid_time", "pv_mw"]].to_string(index=False))
+    capacity = capacity_mw(run)
+    new = predict(run, weather, capacity)
+    print(f"  capacity {capacity:,.0f} MW; added:")
+    print(new.to_string(index=False))
     return append(new, FORECAST_FILE)
 
 
@@ -154,18 +194,20 @@ def download_real(start, end):
 def plot(forecast, real, now):
     """One timeline per horizon, from PAST before now to its last forecast hour."""
     start = (now - PAST).floor("h")
-    for h in HORIZONS:
-        rows = forecast[forecast["horizon_h"] == h]
-        end = rows["valid_time"].max()
-        # on the full hourly range a missing hour breaks the line instead of being bridged
+    forecast = forecast.set_index("valid_time")
+    # the newest run in the file: the last hour of the longest horizon is its own
+    newest = forecast[COLUMNS[max(HORIZONS)]].last_valid_index() - max(HORIZONS) * HOUR
+    for h, column in COLUMNS.items():
+        end = forecast[column].last_valid_index()
+        # on the full hourly range an hour without a value breaks the line instead of being bridged
         hours = pd.date_range(start, end, freq="h")
-        predicted = rows.set_index("valid_time")["pv_mw"].reindex(hours)
+        predicted = forecast[column].reindex(hours)
         fig, ax = plt.subplots(figsize=(12, 4.5))
         ax.plot(hours, real.reindex(hours), lw=1.5, label="real (Energy-Charts)")
         ax.plot(hours, predicted, lw=1.5, label=f"predicted {h} h ahead")
         ax.axvline(now, color="gray", ls="--", lw=1)
         ax.set(title=f"PV generation in Germany, ICON-D2 forecast {h} h ahead "
-                     f"(newest run {rows['run'].max():%d %b %Y, %H} UTC)",
+                     f"(newest run {newest:%d %b %Y, %H} UTC)",
                xlabel="UTC", ylabel="PV generation [MW]", xlim=(start, end))
         # a long tick at midnight with the date below the hours, a short one
         # with the hour every 3 hours in between
