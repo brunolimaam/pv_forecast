@@ -35,7 +35,9 @@ from download_data import POINTS, VARIABLES, download_capacity, get_json
 from train_model import MODEL_FILE, add_sun
 
 FORECAST_API = "https://api.open-meteo.com/v1/forecast"
-ICON_D2_META = "https://api.open-meteo.com/data/dwd_icon_d2/static/meta.json"
+# since 2026-12-01 Open-Meteo keeps ICON-D2 on its native grid under this name;
+# the old dwd_icon_d2 metadata stopped at the run of 2026-11-30 15 UTC
+ICON_D2_META = "https://api.open-meteo.com/data/dwd_icon_d2_native/static/meta.json"
 REAL_PV = "https://api.energy-charts.info/public_power"
 
 HORIZONS = [24, 48]             # hours after the run start; ICON-D2 ends at +48 h
