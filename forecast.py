@@ -11,16 +11,19 @@ forecast and plot it against the real generation.
      pv_48h_mw, and in capacity_mw the installed capacity they were computed
      with. ICON-D2 runs every 3 hours, so the windows of consecutive runs
      join into one timeline per column. The file has a row for every hour,
-     and a cell that has a value is never changed. The workflow also publishes the
-     file as CSV.
-  4. Plots each timeline from three days ago to its last hour, with the real
-     generation from Energy-Charts for comparison, to forecast/pv_forecast_24h.png
-     and forecast/pv_forecast_48h.png.
+     and a forecast cell that has a value is never changed. The workflow also
+     publishes the file as CSV.
+  4. Downloads the real generation of the last 10 days from Energy-Charts into
+     the column pv_real_mw. It replaces what the file had for those hours, as
+     Energy-Charts can still correct recent hours.
+  5. Plots each timeline from three days ago to its last hour, with the real
+     generation for comparison, to forecast/pv_forecast_24h.png and
+     forecast/pv_forecast_48h.png.
 
 ICON-D2 forecasts reach 48 h, so that is the longest horizon. A run that is
 already in the file is not downloaded again, so the script can run every hour:
 that way it gets every run, even when a start is late. A run it misses leaves
-3 empty hours in each column; every time a run is added, the gaps are printed.
+3 empty hours in each forecast column; every run prints the gaps.
 
 Timestamps are UTC and label the END of each hour, as in the training table.
 
@@ -46,19 +49,22 @@ REAL_PV = "https://api.energy-charts.info/public_power"
 HORIZONS = [24, 48]             # hours after the run start; ICON-D2 ends at +48 h
 WINDOW = 3                      # hours kept per run and horizon: a new run comes every 3 hours
 PAST = pd.Timedelta(days=3)     # the plots start this long before now
+REAL_BACK = pd.Timedelta(days=10)   # every run downloads the real generation this far back
 HOUR = pd.Timedelta(hours=1)
 
 # lead time (hours after the run start) -> horizon, for the hours kept from each
 # run: the WINDOW hours that end at each horizon, e.g. 22, 23, 24 -> 24
 KEPT = {lead: h for h in HORIZONS for lead in range(h - WINDOW + 1, h + 1)}
 
-# the forecast file's columns besides valid_time: the forecast in MW per horizon,
-# and the installed capacity in MW it was computed with. Energy-Charts updates the
-# current month's capacity as installations are registered, so the 24 h and 48 h
-# forecasts of an hour, made a day apart, can use slightly different values; the
-# row keeps the first, which comes with the 48 h forecast.
+# the forecast file's columns besides valid_time: the real generation in MW, the
+# forecast in MW per horizon, and the installed capacity in MW it was computed
+# with. Energy-Charts updates the current month's capacity as installations are
+# registered, so the 24 h and 48 h forecasts of an hour, made a day apart, can
+# use slightly different values; the row keeps the first, from the 48 h forecast.
+REAL = "pv_real_mw"
 COLUMNS = {h: f"pv_{h}h_mw" for h in HORIZONS}
 CAPACITY = "capacity_mw"
+FILE_COLUMNS = [REAL, *COLUMNS.values(), CAPACITY]
 
 # in the repository, not in data/: the forecasts of past runs cannot be downloaded again
 OUT = Path(__file__).parent / "forecast"
@@ -115,33 +121,49 @@ def predict(run, weather, capacity):
                          CAPACITY: capacity})
 
 
-def append(new, path):
-    """Add the new forecasts to the parquet file at path and return everything
-    in it. A cell that already has a value keeps it. The file gets a row for
+def append(new, forecast):
+    """The forecast table (None if there is none yet) with the new forecasts
+    added. A cell that already has a value keeps it. The table gets a row for
     every hour from its first to its last, so an hour without a forecast is an
-    empty cell, not a missing row. It is written to a temporary file first, so
-    an interrupted run cannot damage it."""
+    empty cell, not a missing row."""
     table = new.set_index("valid_time")
-    if path.exists():
-        table = pd.read_parquet(path).set_index("valid_time").combine_first(table)
+    if forecast is not None:
+        table = forecast.set_index("valid_time").combine_first(table)
     hours = pd.date_range(table.index.min(), table.index.max(), freq="h", name="valid_time")
-    table = table.reindex(hours)[[*COLUMNS.values(), CAPACITY]].reset_index()
+    return table.reindex(index=hours, columns=FILE_COLUMNS).reset_index()
+
+
+def add_real(forecast, now):
+    """The forecast table with the real generation of the last REAL_BACK in its
+    column, for the hours the table has. Energy-Charts can still correct recent
+    hours, so these replace the values the table had for them."""
+    table = forecast.set_index("valid_time").reindex(columns=FILE_COLUMNS)
+    real = download_real(now - REAL_BACK, now)
+    real = real[real.index.isin(table.index)]
+    table.loc[real.index, REAL] = real
+    print(f"real generation up to {real.index.max():%Y-%m-%d %H:%M} UTC")
+    return table.reset_index()
+
+
+def save(table):
+    """Check the forecast table and write it to the forecast file, through a
+    temporary file, so an interrupted run cannot damage it."""
     check(table)
-    tmp = path.with_suffix(".tmp")
+    tmp = FORECAST_FILE.with_suffix(".tmp")
     table.to_parquet(tmp, index=False)
-    tmp.replace(path)
-    return table
+    tmp.replace(FORECAST_FILE)
 
 
 def check(table):
     """Fail if the rows of the forecast table are not exactly one hour apart, and
     print the gaps in each column: the hours between its first and its last
-    value that have no forecast. Before the first value and after the last there
-    is nothing to miss: the 48 h column starts a day after the 24 h one, and the
-    24 h one ends a day before it."""
+    value that have none. Before the first value and after the last there is
+    nothing to miss: the 48 h column starts a day after the 24 h one, the 24 h
+    one ends a day before it, and the real one ends at the newest hour
+    Energy-Charts has."""
     if not (table["valid_time"].diff().iloc[1:] == HOUR).all():
         raise RuntimeError(f"the rows of {FORECAST_FILE.name} are not one hour apart")
-    for column in COLUMNS.values():
+    for column in [REAL, *COLUMNS.values()]:
         values = table.set_index("valid_time")[column]
         inside = values.loc[values.first_valid_index():values.last_valid_index()]
         missing = inside.index[inside.isna()].to_series()
@@ -153,8 +175,8 @@ def check(table):
 
 
 def add_newest_run(forecast):
-    """Add the newest run to the forecast file, unless it is already in it.
-    Returns the whole forecast table, or None if there is none yet."""
+    """The forecast table with the newest run added, unless it is already in it,
+    or None if there is no table yet and no run could be added."""
     run = newest_run()
     # a run is the only one with a forecast for its own last hour, run + 48 h
     stored = forecast is not None and forecast.loc[
@@ -172,7 +194,7 @@ def add_newest_run(forecast):
     new = predict(run, weather, capacity)
     print(f"  capacity {capacity:,.0f} MW; added:")
     print(new.to_string(index=False))
-    return append(new, FORECAST_FILE)
+    return append(new, forecast)
 
 
 def download_real(start, end):
@@ -191,8 +213,9 @@ def download_real(start, end):
     return real
 
 
-def plot(forecast, real, now):
-    """One timeline per horizon, from PAST before now to its last forecast hour."""
+def plot(forecast, now):
+    """One timeline per horizon, from PAST before now to its last forecast hour,
+    with the real generation."""
     start = (now - PAST).floor("h")
     forecast = forecast.set_index("valid_time")
     # the newest run in the file: the last hour of the longest horizon is its own
@@ -203,7 +226,7 @@ def plot(forecast, real, now):
         hours = pd.date_range(start, end, freq="h")
         predicted = forecast[column].reindex(hours)
         fig, ax = plt.subplots(figsize=(12, 4.5))
-        ax.plot(hours, real.reindex(hours), lw=1.5, label="real (Energy-Charts)")
+        ax.plot(hours, forecast[REAL].reindex(hours), lw=1.5, label="real (Energy-Charts)")
         ax.plot(hours, predicted, lw=1.5, label=f"predicted {h} h ahead")
         ax.axvline(now, color="gray", ls="--", lw=1)
         ax.set(title=f"PV generation in Germany, ICON-D2 forecast {h} h ahead "
@@ -228,8 +251,11 @@ def main():
     OUT.mkdir(exist_ok=True)
     now = pd.Timestamp.now(tz="UTC")
     forecast = add_newest_run(pd.read_parquet(FORECAST_FILE) if FORECAST_FILE.exists() else None)
-    if forecast is not None:
-        plot(forecast, download_real(now - PAST - HOUR, now), now)
+    if forecast is None:
+        return
+    forecast = add_real(forecast, now)
+    save(forecast)
+    plot(forecast, now)
 
 
 if __name__ == "__main__":
