@@ -10,27 +10,23 @@ in training. The fraction times the capacity is the generation in MW (predict_mw
 verify_model.py imports the table and the functions from here, to test the
 same model on data it was not trained on.
 
-Usage:
-  python train_model.py
+Usage, from the project folder:
+  python -m training.train_model
 """
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
-from pvlib.location import Location
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from download_data import POINTS
+from shared import MODEL_FILE, POINTS, add_sun
 
 # there are three files with data for the training model:
 RAW = Path(__file__).parent / "data" / "raw"
 WEATHER_DATA = RAW / "icon_d2_hist.parquet"
 PV_GENERATION_DATA = RAW / "pv_de.parquet"
 PV_CAPACITY_DATA = RAW / "capacity_de.parquet"
-
-# the model is saved together with its feature list: it needs these columns, in this order
-MODEL_FILE = Path(__file__).parent / "models" / "pv_model.joblib"
 
 # Chosing which features will be used to train the model.
 FEATURES = [f"{variable}_{name}"
@@ -40,21 +36,6 @@ FEATURES = [f"{variable}_{name}"
 TARGET = 'pv_mw'                                    # what the errors are measured on
 FRACTION = 'pv_fraction'                            # what the models are trained on
 CAPACITY_FACTOR = 'capacity_mw'
-
-
-def add_sun(df):
-    """Add two variables per point, computed with pvlib for the middle of each
-    hour (Open-Meteo labels each hour with its end):
-      1. clear-sky GHI [W/m2]
-      2. day or night (1/0)"""
-    times = pd.DatetimeIndex(df["valid_time"]) - pd.Timedelta(minutes=30)
-    ghi = pd.DataFrame({f"GHI_{name}": Location(lat, lon).get_clearsky(times)["ghi"].to_numpy()
-                        for name, lat, lon in POINTS}, index=df.index)
-    is_day = pd.DataFrame({f"is_day_{name}":
-                           (Location(lat, lon).get_solarposition(times)["apparent_elevation"] > 0)
-                           .astype(int).to_numpy()
-                           for name, lat, lon in POINTS}, index=df.index)
-    return pd.concat([df, ghi, is_day], axis=1)
 
 
 def build_table():

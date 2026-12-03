@@ -37,36 +37,50 @@ The data starts on 1 January 2024. All timestamps are UTC.
 
 ## Files
 
+The project has two parts: `training/` makes and tests the model, `live/`
+runs it on every new ICON-D2 run. What both use is at the top.
+
 | File | What it does |
 | --- | --- |
-| `download_data.py` | Downloads the three data sources into `data/raw/`. The weather file is only updated if already exists |
-| `train_model.py` | Builds the feature table, trains the model on all the data and saves it to `models/pv_model.joblib` |
-| `verify_model.py` | Trains the same model on the earlier data, tests it on the rest, and plots the results to `data/plots/` |
-| `forecast.py` | Runs the model on the newest ICON-D2 run, appends the hours 22–24 h and 46–48 h ahead to `forecast/pv_forecast.parquet`, and plots both timelines with the real generation of the last three days |
-| `forecast/` | The forecasts of all past runs. The plots are written here too, but not committed |
-| `.github/workflows/forecast.yml` | Runs `forecast.py` every hour on GitHub, commits the new forecast rows and publishes the plots to GitHub Pages |
+| `shared.py` | What both parts use: the forecast points, the weather variables, the model file, the download helpers and the sun's position (`add_sun`) |
 | `points.csv` | The forecast points: name, latitude, longitude |
-| `model.ipynb` | The explanation of the model and its verification, shown on the website |
 | `models/` | The trained model, with the list of features it expects |
+| **`training/`** | |
+| `training/download_data.py` | Downloads the three data sources into `training/data/raw/`. The weather file is only updated if already exists |
+| `training/train_model.py` | Builds the feature table, trains the model on all the data and saves it to `models/pv_model.joblib` |
+| `training/verify_model.py` | Trains the same model on the earlier data, tests it on the rest, and plots the results to `training/data/plots/` |
+| `training/model.ipynb` | The explanation of the model and its verification, shown on the website |
+| **`live/`** | |
+| `live/settings.py` | The settings the three live scripts share |
+| `live/update_icon_runs.py` | Downloads the newest ICON-D2 run and any missed run of the last 14 days from Open-Meteo, and saves the hours the forecast uses (22–24 h and 46–48 h ahead), with the installed capacity, to `live/icon_runs/` |
+| `live/update_pv_forecast.py` | Runs the model on every stored run not predicted yet, adds the real generation, and writes `live/pv_forecast/pv_forecast.parquet` |
+| `live/update_plots.py` | Plots both timelines with the real generation of the last three days |
+| `live/icon_runs/` | The weather of every ICON-D2 run used, one file per run |
+| `live/pv_forecast/` | The forecast of all past runs and the real generation, one row per hour. The plots are written here too, but not committed |
+| `.github/workflows/forecast.yml` | Runs the three live scripts on GitHub, commits the new runs and the forecast, and publishes the plots, the forecast as CSV and the Datawrapper chart range to GitHub Pages |
 
-If the `data/` directory is not in the repository, running `download_data.py` creates it.
+`training/data/` is not in the repository; `training/download_data.py` creates it.
 
 ## Running it
 
 This project uses Python 3.13 with multiple libraries. The exact version can be easily syncd with [uv](https://docs.astral.sh/uv/), which installs Python 3.13 and the
-exact package versions documented in `uv.lock`. For that use:
+exact package versions documented in `uv.lock`. The scripts run as modules,
+from the project folder:
 
 ```bash
 uv sync
-uv run python download_data.py   # data/raw/
-uv run python train_model.py     # models/pv_model.joblib
-uv run python verify_model.py    # data/plots/
-uv run python forecast.py        # forecast/
+uv run python -m training.download_data     # training/data/raw/
+uv run python -m training.train_model       # models/pv_model.joblib
+uv run python -m training.verify_model      # training/data/plots/
+uv run python -m live.update_icon_runs      # live/icon_runs/
+uv run python -m live.update_pv_forecast    # live/pv_forecast/pv_forecast.parquet
+uv run python -m live.update_plots          # live/pv_forecast/*.png
 ```
 
-`forecast.py` is meant to run every hour. ICON-D2 runs every 3 hours, and a
-run that is already stored is skipped, so an hourly schedule still catches
-every run when one start is late.
+The three live scripts are meant to run after each ICON-D2 run, every 3 hours. A run that
+is already stored is skipped, and one that was missed, by a late or failed
+start, is downloaded later from Open-Meteo's Single Runs API (at most 6 per
+start, within the last 14 days).
 
 `verify_model.py` also trains a model for every number of points and for 1000
 random sets of 10 points, so it takes a while. `train_model.py` trains only

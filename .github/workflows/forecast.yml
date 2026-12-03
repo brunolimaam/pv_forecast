@@ -1,6 +1,12 @@
-# Runs forecast.py every hour, commits the new forecast rows and publishes the
-# plots to GitHub Pages. The plots are not committed: they change every hour
-# and would fill the repository's history.
+# Runs the forecast in three steps, commits the new ICON-D2 runs and the
+# forecast, and publishes the plots, the forecast as CSV and the chart range to
+# GitHub Pages. The plots are not committed: they change every run and would
+# fill the repository's history.
+#   live/update_icon_runs.py    downloads the ICON-D2 runs not stored yet into live/icon_runs/
+#   live/update_pv_forecast.py  predicts them and adds the real generation: live/pv_forecast/pv_forecast.parquet
+#   live/update_plots.py        draws live/pv_forecast/pv_forecast_24h.png and _48h.png
+# A step that fails does not stop the ones after it: if Open-Meteo is down, the
+# real generation and the plots are still updated.
 name: forecast
 
 on:
@@ -25,14 +31,23 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Forecast
-        run: uv run --locked python forecast.py
+      - name: Download new ICON-D2 runs
+        run: uv run --locked python -m live.update_icon_runs
 
-      - name: Commit the new forecast
+      - name: Predict
+        if: ${{ !cancelled() }}
+        run: uv run --locked python -m live.update_pv_forecast
+
+      - name: Plot
+        if: ${{ !cancelled() }}
+        run: uv run --locked python -m live.update_plots
+
+      - name: Commit the new ICON-D2 runs and forecast
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add forecast/
+          git add live/icon_runs/ live/pv_forecast/
           if ! git diff --cached --quiet; then
             git commit -m "Forecast $(date -u +'%Y-%m-%d %H:%M') UTC"
             git pull --rebase
@@ -40,9 +55,10 @@ jobs:
           fi
 
       - name: Collect the plots, the forecast as CSV and the chart range
+        if: ${{ !cancelled() }}
         run: |
-          mkdir _site && cp forecast/*.png _site/
-          uv run --locked python -c "import pandas as pd; pd.read_parquet('forecast/pv_forecast.parquet').to_csv('_site/pv_forecast.csv', index=False)"
+          mkdir _site && cp live/pv_forecast/*.png _site/
+          uv run --locked python -c "import pandas as pd; pd.read_parquet('live/pv_forecast/pv_forecast.parquet').to_csv('_site/pv_forecast.csv', index=False)"
           # the x-axis range of the Datawrapper chart, from 72 h ago to 48 h ahead;
           # the chart reads it as live-updating metadata, so the range moves with every run
           start=$(date -u -d '72 hours ago' +'%Y-%m-%d %H:00')
@@ -50,6 +66,7 @@ jobs:
           echo "{\"visualize\": {\"custom-range-x\": [\"$start\", \"$end\"]}}" > _site/pv_forecast_chart.json
 
       - uses: actions/upload-pages-artifact@v3
+        if: ${{ !cancelled() }}
         with:
           path: _site
 
@@ -57,6 +74,7 @@ jobs:
   # often does not find the artifact yet (actions/deploy-pages#451)
   deploy:
     needs: forecast
+    if: ${{ !cancelled() }}         # also after a failed step: the plots may still be new
     runs-on: ubuntu-latest
     environment:
       name: github-pages
