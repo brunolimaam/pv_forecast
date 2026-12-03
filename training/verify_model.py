@@ -10,8 +10,8 @@ The model, its features and the table come from train_model.py, so this tests
 the same model that is used for the forecast, only trained on less data.
 It trains more than 1100 models, so it takes a while.
 
-Usage:
-  python verify_model.py
+Usage, from the project folder:
+  python -m training.verify_model
 """
 from pathlib import Path
 
@@ -21,8 +21,9 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
-from download_data import POINTS
-from train_model import CAPACITY_FACTOR, FEATURES, FRACTION, TARGET, build_table, fit, predict_mw
+from shared import POINTS
+from training.train_model import (CAPACITY_FACTOR, FEATURES, FRACTION, TARGET, build_table, fit,
+                                  predict_mw)
 
 # outline of Germany, drawn behind the points in the maps
 world = gpd.read_file("https://naciscdn.org/naturalearth/50m/cultural/ne_50m_admin_0_countries.zip")

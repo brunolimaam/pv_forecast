@@ -1,9 +1,9 @@
-# downloaded data and plots: made again by download_data.py and build_train_data.py
-data/
+# training data and plots: made again by training/download_data.py and training/verify_model.py
+training/data/
 
-# forecast plots: redrawn every hour and published to GitHub Pages by
+# forecast plots: redrawn every run and published to GitHub Pages by
 # .github/workflows/forecast.yml, not committed
-forecast/*.png
+live/pv_forecast/*.png
 
 # made by Python, uv and macOS
 __pycache__/

@@ -20,42 +20,22 @@ Timestamps are UTC and kept as delivered. Open-Meteo labels radiation with the
 END of the hour it averages; SMARD labels each hour with its START.
 train_model.py aligns them (build_table), not here.
 
-Usage:
-  python download_data.py
+Usage, from the project folder:
+  python -m training.download_data
 """
-import time
 from pathlib import Path
 
 import pandas as pd
-import requests
 
-# random points inside Germany as (name, lat, lon)
-N_POINTS = 100
-POINTS = list(pd.read_csv(Path(__file__).parent / "points.csv")
-                .head(N_POINTS).itertuples(index=False, name=None))
+from shared import POINTS, VARIABLES, download_capacity, get_json
 
 HISTORICAL_FORECAST = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 SMARD = "https://www.smard.de/app/chart_data/4068/DE/{file}.json"
-ENERGY_CHARTS = "https://api.energy-charts.info/installed_power"
 
-VARIABLES = ["shortwave_radiation", "direct_radiation", "diffuse_radiation",
-             "temperature_2m", "cloud_cover", "wind_speed_10m"]
 START = "2024-01-01"   # first day of the data we download
 END = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=1)).date().isoformat()  # yesterday
 OUT = Path(__file__).parent / "data" / "raw"
 WEATHER_FILE = OUT / "icon_d2_hist.parquet"
-
-
-def get_json(url, params=None):
-    """GET with a wait-and-retry on HTTP 429 (Open-Meteo's per-minute limit)."""
-    for _ in range(5):
-        r = requests.get(url, params=params, timeout=120)
-        if r.status_code != 429:
-            break
-        print("  rate limited, waiting 60 s")
-        time.sleep(60)
-    r.raise_for_status()
-    return r.json()
 
 
 def months(start, end):
@@ -147,20 +127,6 @@ def download_pv(start, end):
     df["pv_mw"] = df["pv_mw"].astype(float)
     df = df[(df["valid_time"] >= s) & (df["valid_time"] < e)]
     return df.drop_duplicates("valid_time").sort_values("valid_time").reset_index(drop=True)
-
-
-def download_capacity():
-    j = get_json(ENERGY_CHARTS, {"country": "de", "time_step": "monthly"})
-    series = {p["name"]: p["data"] for p in j["production_types"]}
-    monthly = pd.DataFrame({
-        "valid_time": pd.to_datetime(j["time"], format="%m.%Y", utc=True),
-        "solar_ac_gw": series["Solar AC"],
-        "solar_dc_gw": series["Solar DC"],
-    }).set_index("valid_time")
-    # the API has nothing finer than monthly: every hour gets the value of its month
-    hours = pd.date_range(monthly.index[0], monthly.index[-1] + pd.offsets.MonthBegin(1),
-                          freq="h", inclusive="left", name="valid_time")
-    return monthly.reindex(hours, method="ffill").reset_index()
 
 
 def save(df, path):
