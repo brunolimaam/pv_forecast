@@ -39,10 +39,15 @@ jobs:
             git push
           fi
 
-      - name: Collect the plots and the forecast as CSV
+      - name: Collect the plots, the forecast as CSV and the chart range
         run: |
           mkdir _site && cp forecast/*.png _site/
           uv run --locked python -c "import pandas as pd; pd.read_parquet('forecast/pv_forecast.parquet').to_csv('_site/pv_forecast.csv', index=False)"
+          # the x-axis range of the Datawrapper chart, from 72 h ago to 48 h ahead;
+          # the chart reads it as live-updating metadata, so the range moves with every run
+          start=$(date -u -d '72 hours ago' +'%Y-%m-%d %H:00')
+          end=$(date -u -d '48 hours' +'%Y-%m-%d %H:00')
+          echo "{\"visualize\": {\"custom-range-x\": [\"$start\", \"$end\"]}}" > _site/pv_forecast_chart.json
 
       - uses: actions/upload-pages-artifact@v3
         with:
