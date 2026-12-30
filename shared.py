@@ -37,16 +37,22 @@ def get_json(url, params=None):
     return r.json()
 
 
-def download_capacity():
+def download_monthly_capacity():
     """Installed PV capacity in Germany from Energy-Charts, GW (AC and DC), one
-    row per hour."""
+    row per month."""
     j = get_json(CAPACITY_API, {"country": "de", "time_step": "monthly"})
     series = {p["name"]: p["data"] for p in j["production_types"]}
-    monthly = pd.DataFrame({
-        "valid_time": pd.to_datetime(j["time"], format="%m.%Y", utc=True),
+    return pd.DataFrame({
+        "month": pd.to_datetime(j["time"], format="%m.%Y", utc=True),
         "solar_ac_gw": series["Solar AC"],
         "solar_dc_gw": series["Solar DC"],
-    }).set_index("valid_time")
+    })
+
+
+def download_capacity():
+    """The capacity of download_monthly_capacity with one row per hour, for the
+    training table."""
+    monthly = download_monthly_capacity().set_index("month")
     # the API has nothing finer than monthly: every hour gets the value of its month
     hours = pd.date_range(monthly.index[0], monthly.index[-1] + pd.offsets.MonthBegin(1),
                           freq="h", inclusive="left", name="valid_time")

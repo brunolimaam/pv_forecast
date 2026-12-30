@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 """Predict the PV generation from every stored ICON-D2 run that has no
 prediction yet, add the real generation, and write
-live/pv_forecast/pv_forecast.parquet.
+live/pv_forecast/pv_forecast.parquet. Nothing is downloaded here: the weather
+comes from update_icon_runs.py, the installed capacity from update_capacity.py
+and the real generation from update_real_generation.py. If one of these
+downloads failed, what it stored last is used.
 
   1. For each run in live/icon_runs/ (from update_icon_runs.py) that is not
      predicted yet, feeds its weather and the sun's position to the model
-     from training/train_model.py. The predicted fraction times the capacity
-     stored with the run gives the generation in MW.
+     from training/train_model.py. The predicted fraction times the installed
+     capacity in the run's month gives the generation in MW.
   2. Adds the run's hours to live/pv_forecast/pv_forecast.parquet: run +
      22..24 h in the column pv_24h_mw, run + 46..48 h in pv_48h_mw, and in
      capacity_mw the installed capacity they were computed with. ICON-D2 runs every 3 hours,
      so the windows of consecutive runs join into one timeline per column. The
      file has a row for every hour, and a forecast cell that has a value is
      never changed. The workflow also publishes the file as CSV.
-  3. Downloads the real generation of the last REAL_GENERATION_WINDOW from
-     Energy-Charts into the column pv_real_mw. It replaces what the file had
-     for those hours, as Energy-Charts can still correct recent hours.
+  3. Copies the stored real generation into the column pv_real_mw.
   4. Checks the file and prints the gaps in each column.
 
 Timestamps are UTC and label the END of each hour, as in the training table.
@@ -25,14 +26,11 @@ Usage, from the project folder:
 """
 import joblib
 import pandas as pd
-import requests
 
-from live.settings import (CAPACITY, COLUMNS, FILE_COLUMNS, FORECAST_FILE, FORECAST_HORIZONS, HOUR,
-                           ICON_RUNS_DIR, KEPT_HOURS, PV_FORECAST_DIR, REAL_GENERATION, run_of)
-from shared import MODEL_FILE, VARIABLES, add_sun, get_json
-
-REAL_GENERATION_API = "https://api.energy-charts.info/public_power"
-REAL_GENERATION_WINDOW = pd.Timedelta(days=10)      # every start downloads the real generation this far back
+from live.settings import (CAPACITY, CAPACITY_FILE, COLUMNS, FILE_COLUMNS, FORECAST_FILE,
+                           FORECAST_HORIZONS, HOUR, ICON_RUNS_DIR, KEPT_HOURS, PV_FORECAST_DIR,
+                           REAL_GENERATION, REAL_GENERATION_FILE, run_of)
+from shared import MODEL_FILE, VARIABLES, add_sun
 
 
 def predicted(forecast, run):
@@ -43,12 +41,18 @@ def predicted(forecast, run):
         forecast["valid_time"] == run + last * HOUR, COLUMNS[last]].notna().any()
 
 
-def predict(weather, saved):
+def capacity_of(run, capacity):
+    """Installed PV capacity in the month of the run, in MW, or in the newest
+    month stored if that month is not. capacity is the table of CAPACITY_FILE."""
+    return capacity.loc[capacity["month"] <= run, CAPACITY].iloc[-1]
+
+
+def predict(weather, saved, capacity):
     """The forecast in MW from one run's weather, in the shape of the forecast
     file: one row per hour, the value in the column of its horizon, and the
-    capacity it was computed with. saved is the model and its feature list."""
+    capacity it was computed with. saved is the model and its feature list,
+    capacity the installed capacity in MW."""
     run = weather["run"].iloc[0]
-    capacity = weather[CAPACITY].iloc[0]
     # the layout the model was trained on (icon_d2_hist.parquet): one row per
     # hour, one column per variable and point
     wide = weather.pivot(index="valid_time", columns="point", values=VARIABLES)
@@ -73,40 +77,16 @@ def append(new, forecast):
     return table.reindex(index=hours, columns=FILE_COLUMNS).reset_index()
 
 
-def download_real(start, end):
-    """Real PV generation in Germany from Energy-Charts, hourly, MW. The API gives
-    quarter hours labelled with their start, and their hourly means are SMARD's
-    values, which the model was trained on. Hours without all four quarters are
-    left out, and each hour is labelled with its end, like the forecast."""
-    j = get_json(REAL_GENERATION_API, {"country": "de", "start": f"{start:%Y-%m-%dT%H:%MZ}",
-                                       "end": f"{end:%Y-%m-%dT%H:%MZ}"})
-    solar = next(p["data"] for p in j["production_types"] if p["name"] == "Solar")
-    quarters = pd.Series(solar, index=pd.to_datetime(j["unix_seconds"], unit="s", utc=True),
-                         dtype=float)
-    hours = quarters.resample("h").agg(["mean", "count"])
-    real = hours.loc[hours["count"] == 4, "mean"]
-    real.index = real.index + HOUR
-    return real
-
-
-def add_real(forecast, now):
-    """The forecast table with the real generation of the last
-    REAL_GENERATION_WINDOW in its column, for the hours the table has.
-    Energy-Charts can still correct recent hours, so these replace the values
-    the table had for them. If Energy-Charts cannot be reached, the table keeps
-    what it had, and the next start tries again."""
+def add_real(forecast):
+    """The forecast table with the stored real generation in its column, for the
+    hours the table has."""
     table = forecast.set_index("valid_time").reindex(columns=FILE_COLUMNS)
-    try:
-        real = download_real(now - REAL_GENERATION_WINDOW, now)
-    except requests.RequestException as error:
-        print(f"real generation not updated, next time ({error})")
+    if not REAL_GENERATION_FILE.exists():
+        print("no real generation stored yet")
         return table.reset_index()
-    real = real[real.index.isin(table.index)]
-    table.loc[real.index, REAL_GENERATION] = real
-    if real.empty:
-        print("Energy-Charts has no real generation for these hours yet")
-    else:
-        print(f"real generation up to {real.index.max():%Y-%m-%d %H:%M} UTC")
+    real = pd.read_parquet(REAL_GENERATION_FILE).set_index("valid_time")[REAL_GENERATION]
+    table[REAL_GENERATION] = real.reindex(table.index)
+    print(f"real generation up to {real.index.max():%Y-%m-%d %H:%M} UTC")
     return table.reset_index()
 
 
@@ -141,21 +121,21 @@ def save(table):
 
 def main():
     PV_FORECAST_DIR.mkdir(exist_ok=True)
-    now = pd.Timestamp.now(tz="UTC")
     forecast = pd.read_parquet(FORECAST_FILE) if FORECAST_FILE.exists() else None
-    saved = None                        # the model, loaded once there is a run to predict
+    saved = None                        # the model and the capacity, loaded once there is a run to predict
     for path in sorted(ICON_RUNS_DIR.glob("*.parquet")):
         run = run_of(path)
         if predicted(forecast, run):
             continue
         if saved is None:
             saved = joblib.load(MODEL_FILE)
-        forecast = append(predict(pd.read_parquet(path), saved), forecast)
+            capacity = pd.read_parquet(CAPACITY_FILE)
+        forecast = append(predict(pd.read_parquet(path), saved, capacity_of(run, capacity)), forecast)
         print(f"ICON-D2 run {run:%Y-%m-%d %H} UTC predicted")
     if forecast is None:
         print("no ICON-D2 run stored yet")
         return
-    forecast = add_real(forecast, now)
+    forecast = add_real(forecast)
     save(forecast)
 
 

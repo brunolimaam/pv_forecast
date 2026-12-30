@@ -1,4 +1,4 @@
-"""Settings shared by update_icon_runs.py, update_pv_forecast.py and update_plots.py."""
+"""Settings shared by the live scripts."""
 from pathlib import Path
 
 import pandas as pd
@@ -24,6 +24,9 @@ FILE_COLUMNS = [REAL_GENERATION, *COLUMNS.values(), CAPACITY]   # all of them, i
 # in the repository: the workflow commits them
 LIVE = Path(__file__).parent
 ICON_RUNS_DIR = LIVE / "icon_runs"                      # one file per ICON-D2 run, from update_icon_runs.py
+ENERGY_CHARTS_DIR = LIVE / "energy_charts"              # what is downloaded from Energy-Charts:
+CAPACITY_FILE = ENERGY_CHARTS_DIR / "capacity.parquet"                  # from update_capacity.py
+REAL_GENERATION_FILE = ENERGY_CHARTS_DIR / "real_generation.parquet"    # from update_real_generation.py
 PV_FORECAST_DIR = LIVE / "pv_forecast"                  # the forecast and its plots
 FORECAST_FILE = PV_FORECAST_DIR / "pv_forecast.parquet" # the forecast, from update_pv_forecast.py
 

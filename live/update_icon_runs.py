@@ -19,7 +19,8 @@ point:
   valid_time   end of the hour, UTC
   point        name of the forecast point, as in points.csv
   ...          the six weather variables of shared.VARIABLES
-  capacity_mw  the installed PV capacity Energy-Charts gave for the run's month
+The files of the runs up to 2026-12-29 00 UTC also have a column capacity_mw,
+which is not used any more: the capacity is in live/energy_charts/.
 
 Usage, from the project folder:
   python -m live.update_icon_runs
@@ -27,8 +28,8 @@ Usage, from the project folder:
 import pandas as pd
 import requests
 
-from live.settings import CAPACITY, HOUR, ICON_RUNS_DIR, KEPT_HOURS, icon_run_file
-from shared import POINTS, VARIABLES, download_capacity, get_json
+from live.settings import HOUR, ICON_RUNS_DIR, KEPT_HOURS, icon_run_file
+from shared import POINTS, VARIABLES, get_json
 
 SINGLE_RUNS_API     =   "https://single-runs-api.open-meteo.com/v1/forecast"
 FORECAST_META_API   =   "https://api.open-meteo.com/data/dwd_icon_d2_native/static/meta.json"
@@ -74,12 +75,6 @@ def download_run(run):
     return weather.sort_values(["valid_time", "point"], ignore_index=True)
 
 
-def capacity_mw(capacity, run):
-    """Installed PV capacity in the month of the run, in MW, or in the newest
-    month Energy-Charts has if that month is not published yet."""
-    return capacity.loc[capacity["valid_time"] <= run, "solar_ac_gw"].iloc[-1] * 1000
-
-
 def main():
     ICON_RUNS_DIR.mkdir(exist_ok=True)
     newest = newest_run()
@@ -87,9 +82,6 @@ def main():
     missing = [run for run in runs if not icon_run_file(run).exists()]
     print(f"newest ICON-D2 run {newest:%Y-%m-%d %H} UTC; {len(missing)} of the {len(runs)} runs "
           f"of the last {BACKFILL_WINDOW.days} days not stored")
-    if not missing:
-        return
-    capacity = download_capacity().dropna(subset=["solar_ac_gw"])
     for run in missing[:MAX_RUNS]:
         try:
             weather = download_run(run)
@@ -99,12 +91,11 @@ def main():
         if weather is None:
             print(f"  {run:%Y-%m-%d %H} UTC: not complete on Open-Meteo yet, next time")
             continue
-        weather[CAPACITY] = capacity_mw(capacity, run)
         # through a temporary file, so an interrupted start leaves no half-written run
         tmp = icon_run_file(run).with_suffix(".tmp")
         weather.to_parquet(tmp, index=False)
         tmp.replace(icon_run_file(run))
-        print(f"  {run:%Y-%m-%d %H} UTC: saved, capacity {weather[CAPACITY].iloc[0]:,.0f} MW")
+        print(f"  {run:%Y-%m-%d %H} UTC: saved")
 
 
 if __name__ == "__main__":
